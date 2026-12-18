@@ -340,3 +340,21 @@ test("selectionStartsAnywhere: a press whose handler prevents default keeps its 
   expect(renderer.getSelection()).toBeNull()
   expect(drags.length).toBeGreaterThan(0)
 })
+
+test("selected text measures a column gap from where the renderable on its left ends on screen", () => {
+  const row = new BoxRenderable(renderer, { flexDirection: "row", gap: 1, width: 30, height: 1 })
+  const time = new TextRenderable(renderer, { content: "Slot 06:45:" })
+  const label = new TextRenderable(renderer, { content: "Ship" })
+  // Copies the time as written, which is wider than the time it draws.
+  time.getSelectedText = () => "Slot 2026-11-28T12:45Z:"
+
+  row.add(time)
+  row.add(label)
+  renderer.root.add(row)
+  renderOnce()
+
+  renderer.startSelection(time, time.x, time.y)
+  renderer.updateSelection(label, label.x + label.width, label.y, { finishDragging: true })
+
+  expect(renderer.getSelection()?.getSelectedText()).toBe("Slot 2026-11-28T12:45Z: Ship")
+})

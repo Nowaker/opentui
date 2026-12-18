@@ -1,6 +1,5 @@
 import { Renderable } from "../Renderable.js"
 import type { SelectionBehavior, ViewportBounds } from "../types.js"
-import { stringWidth } from "../platform/runtime.js"
 import { coordinateToCharacterIndex, fonts, getCharacterPositions } from "./ascii.font.js"
 
 class SelectionAnchor {
@@ -119,7 +118,7 @@ export class Selection {
   }
 
   getSelectedText(): string {
-    const selectedTextsByLine = new Map<number, Array<{ x: number; text: string }>>()
+    const selectedTextsByLine = new Map<number, Array<{ x: number; end: number; text: string }>>()
     // Rows a selected renderable occupies, including the rows its soft-wrapped lines continue on.
     const coveredRows = new Set<number>()
     const bounds = this.bounds
@@ -150,7 +149,7 @@ export class Selection {
         const y = top + index
         const x = index === 0 && top === start.y ? Math.max(renderable.x, start.x) : renderable.x
         const line = selectedTextsByLine.get(y) ?? []
-        line.push({ x, text: lines[index] })
+        line.push({ x, end: renderable.x + renderable.width, text: lines[index] })
         selectedTextsByLine.set(y, line)
       }
     }
@@ -173,14 +172,16 @@ export class Selection {
   }
 }
 
-// Renderables side by side on one row keep the columns between them, as spaces.
-function joinRow(segments: Array<{ x: number; text: string }>): string {
+// Renderables side by side on one row keep the columns between them, as spaces. A gap is
+// measured from where the renderable on its left ends on screen, not from its text, because a
+// renderable may copy text other than what it draws.
+function joinRow(segments: Array<{ x: number; end: number; text: string }>): string {
   const sorted = segments.sort((left, right) => left.x - right.x)
   let end = sorted[0].x
   let text = ""
   for (const segment of sorted) {
     text += " ".repeat(Math.max(0, segment.x - end)) + segment.text
-    end = segment.x + stringWidth(segment.text)
+    end = segment.end
   }
   return text
 }
