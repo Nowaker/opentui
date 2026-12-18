@@ -202,7 +202,9 @@ export interface CliRendererConfig {
 
   // Let a left drag start a text selection from any cell, such as a blank row or the padding beside text,
   // not only from selectable text. A press released without moving stays a click, and a press whose handler
-  // calls preventDefault keeps its own drag. Only selectable text is selected. Defaults to false.
+  // calls preventDefault keeps its own drag. Only selectable text is selected. A release that ends a drag or a
+  // ctrl-extended selection (pointerDragged) reaches onMouseDragEnd listeners instead of onMouseUp ones, so it
+  // runs no click handler. Defaults to false.
   selectionStartsAnywhere?: boolean
 
   // Choose where the renderer owns terminal space. Defaults to "alternate-screen".
@@ -645,7 +647,7 @@ class ScrollbackSnapshotRenderContext extends EventEmitter implements RenderCont
     return this.currentFocusedRenderable
   }
   public requestSelectionUpdate(): void {}
-  public readonly pointerMoved = false
+  public readonly pointerDragged = false
   public focusRenderable(renderable: Renderable): void {
     this.currentFocusedRenderable = renderable
   }
@@ -794,6 +796,9 @@ export class MouseEvent {
   public readonly target: Renderable | null
   public readonly currentTarget: Renderable | null = null
   public readonly isDragging?: boolean
+  // A release that ends a selection gesture (see CliRenderer.pointerDragged). It reaches onMouseDragEnd listeners
+  // instead of onMouseUp ones, so no click handler runs for it.
+  public readonly endsSelection?: boolean
   private _propagationStopped: boolean = false
   private _defaultPrevented: boolean = false
 
@@ -805,7 +810,10 @@ export class MouseEvent {
     return this._defaultPrevented
   }
 
-  constructor(target: Renderable | null, attributes: RawMouseEvent & { source?: Renderable; isDragging?: boolean }) {
+  constructor(
+    target: Renderable | null,
+    attributes: RawMouseEvent & { source?: Renderable; isDragging?: boolean; endsSelection?: boolean },
+  ) {
     this.target = target
     this.type = attributes.type
     this.button = attributes.button
@@ -815,6 +823,7 @@ export class MouseEvent {
     this.scroll = attributes.scroll
     this.source = attributes.source
     this.isDragging = attributes.isDragging
+    this.endsSelection = attributes.endsSelection
   }
 
   public stopPropagation(): void {
@@ -1034,10 +1043,17 @@ export class CliRenderer extends EventEmitter implements RenderContext {
   public selectionStartsAnywhere: boolean = false
   // A left press that started no selection, for its first drag to start one from.
   private pendingSelection: { renderable: Renderable; x: number; y: number } | null = null
-  // The left-button gesture in progress, or the last one: where it was pressed, whether the pointer has
-  // since moved far enough to be a drag, and the selection it started.
-  private pointerGesture: { x: number; y: number; moved: boolean; selection: Selection | null; editor: boolean } | null =
-    null
+  // The left-button gesture in progress, or the last one: where it was pressed, whether the pointer has since
+  // moved far enough to be a drag, whether it extends an existing selection (a ctrl press), and the selection it
+  // started. Any press starts a new one (none for another button), and losing terminal focus drops it.
+  private pointerGesture: {
+    x: number
+    y: number
+    moved: boolean
+    extends: boolean
+    selection: Selection | null
+    editor: boolean
+  } | null = null
   private _screenMode: ScreenMode = "alternate-screen"
   private _footerHeight: number = DEFAULT_FOOTER_HEIGHT
   private _externalOutputMode: ExternalOutputMode = "passthrough"
@@ -3399,6 +3415,8 @@ export class CliRenderer extends EventEmitter implements RenderContext {
     }
     if (sequence === "\x1b[O") {
       this.shouldRestoreModesOnNextFocus = true
+      // A release may never arrive, so a gesture left over from before must not judge the next one.
+      this.pointerGesture = null
       if (this._terminalFocusState !== false) {
         this._terminalFocusState = false
         this.emit(CliRenderEvents.BLUR)
@@ -3643,27 +3661,36 @@ export class CliRenderer extends EventEmitter implements RenderContext {
     this.lastOverRenderableNum = maybeRenderableId
     const maybeRenderable = Renderable.renderablesByNumber.get(maybeRenderableId)
 
-    if (mouseEvent.type === "down" && mouseEvent.button === MouseButton.LEFT) {
-      this.pointerGesture = {
-        x: mouseEvent.x,
-        y: mouseEvent.y,
-        moved: false,
-        selection: null,
-        editor: !!maybeRenderable && isEditBufferRenderable(maybeRenderable),
-      }
+    if (mouseEvent.type === "down") {
+      this.pointerGesture =
+        mouseEvent.button === MouseButton.LEFT
+          ? {
+              x: mouseEvent.x,
+              y: mouseEvent.y,
+              moved: false,
+              extends: mouseEvent.modifiers.ctrl && !!this.currentSelection,
+              selection: null,
+              editor: !!maybeRenderable && isEditBufferRenderable(maybeRenderable),
+            }
+          : null
     }
     const gesture = this.pointerGesture
+    // Judged from the press cell and the cell of each motion or release, so a release that arrives somewhere else
+    // without a motion event in between is a drag too.
     if (
       gesture &&
-      mouseEvent.type === "drag" &&
+      mouseEvent.button === MouseButton.LEFT &&
+      (mouseEvent.type === "drag" || mouseEvent.type === "up") &&
       (mouseEvent.y !== gesture.y || Math.abs(mouseEvent.x - gesture.x) > 1)
     ) {
       gesture.moved = true
     }
 
     const pending = this.pendingSelection
+    const leftMotion =
+      (mouseEvent.type === "drag" || mouseEvent.type === "up") && mouseEvent.button === MouseButton.LEFT
     if (mouseEvent.type !== "drag" || mouseEvent.button !== MouseButton.LEFT) this.pendingSelection = null
-    if (pending && mouseEvent.type === "drag" && mouseEvent.button === MouseButton.LEFT && gesture?.moved) {
+    if (pending && leftMotion && gesture?.moved) {
       this.pendingSelection = null
       const anchor = this.pendingAnchor(pending, mouseEvent.x)
       this.beginSelection(anchor.renderable, anchor.x, pending.y)
@@ -3733,6 +3760,7 @@ export class CliRenderer extends EventEmitter implements RenderContext {
         const event = new MouseEvent(maybeRenderable, {
           ...mouseEvent,
           isDragging: true,
+          endsSelection: this.selectionStartsAnywhere && this.pointerDragged,
         })
         this.sendMouseEvent(maybeRenderable, event)
       }
@@ -5317,13 +5345,14 @@ export class CliRenderer extends EventEmitter implements RenderContext {
   }
 
   /**
-   * Whether the current or last left-button gesture moved: to another row, or more than one column from where it
-   * was pressed. A gesture that did not move is a click, and a release handler deciding between a click and a
-   * drag should ask this, not whether a selection holds text. A one-column slip is tolerated because a cell is
-   * about half as wide as it is tall.
+   * The verdict on the current or last left-button gesture: true when it is not a click, because the pointer moved
+   * (to another row, or more than one column from the press, by the release at the latest) or because the press
+   * extended an existing selection (ctrl). A release handler deciding between a click and a drag should ask this,
+   * not whether a selection holds text. A one-column slip is tolerated because a cell is about half as wide as it
+   * is tall. A press of another button, or losing terminal focus, clears it.
    */
-  public get pointerMoved(): boolean {
-    return this.pointerGesture?.moved ?? false
+  public get pointerDragged(): boolean {
+    return !!this.pointerGesture && (this.pointerGesture.moved || this.pointerGesture.extends)
   }
 
   public requestSelectionUpdate(): void {

@@ -2356,7 +2356,8 @@ export abstract class Renderable extends BaseRenderable {
     ;(event as { currentTarget: Renderable | null }).currentTarget = this
     this._mouseListener?.call(this, event)
     if (this._isDestroyed) return
-    this._mouseListeners[event.type]?.call(this, event)
+    // A release that ends a selection gesture is the end of a drag, not a click.
+    this._mouseListeners[event.endsSelection && event.type === "up" ? "drag-end" : event.type]?.call(this, event)
     if (this._isDestroyed) return
     this.onMouseEvent(event)
 
