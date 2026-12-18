@@ -283,3 +283,60 @@ test("double-click then drag onto the next word selects both", async () => {
   await renderOnce()
   expect(text.getSelectedText()).toBe("beta gamma")
 })
+
+// A blank row, then a padded row holding an unselectable label beside a value.
+async function addPaddedRows() {
+  const column = new BoxRenderable(renderer, { flexDirection: "column", width: 20 })
+  const blank = new BoxRenderable(renderer, { height: 1 })
+  const row = new BoxRenderable(renderer, { flexDirection: "row", paddingLeft: 2, height: 1 })
+  const label = new TextRenderable(renderer, { content: "Name: ", selectable: false })
+  const value = new TextRenderable(renderer, { content: "World" })
+  row.add(label)
+  row.add(value)
+  column.add(blank)
+  column.add(row)
+  renderer.root.add(column)
+  await renderOnce()
+  return { blank, row, label, value }
+}
+
+test("a drag starting on a blank cell selects nothing by default", async () => {
+  const { row, value } = await addPaddedRows()
+  await mockMouse.drag(row.x, row.y, value.x + 4, value.y)
+  expect(renderer.getSelection()).toBeNull()
+})
+
+test("selectionStartsAnywhere: a drag starting in padding selects the selectable text it crosses", async () => {
+  renderer.selectionStartsAnywhere = true
+  const { row, value } = await addPaddedRows()
+  await mockMouse.drag(row.x, row.y, value.x + 2, value.y)
+  expect(renderer.getSelection()?.getSelectedText()).toBe("Wor")
+})
+
+test("selectionStartsAnywhere: a drag starting on a blank row selects the rows below it", async () => {
+  renderer.selectionStartsAnywhere = true
+  const { blank, value } = await addPaddedRows()
+  await mockMouse.drag(blank.x + 10, blank.y, value.x + 4, value.y)
+  expect(renderer.getSelection()?.getSelectedText()).toBe("World")
+})
+
+test("selectionStartsAnywhere: a click without movement stays a click and selects nothing", async () => {
+  renderer.selectionStartsAnywhere = true
+  const { row } = await addPaddedRows()
+  const ups: number[] = []
+  row.onMouseUp = (event) => ups.push(event.x)
+  await mockMouse.click(row.x, row.y)
+  expect(ups).toEqual([row.x])
+  expect(renderer.getSelection()).toBeNull()
+})
+
+test("selectionStartsAnywhere: a press whose handler prevents default keeps its drag", async () => {
+  renderer.selectionStartsAnywhere = true
+  const { row, value } = await addPaddedRows()
+  const drags: number[] = []
+  row.onMouseDown = (event) => event.preventDefault()
+  row.onMouseDrag = (event) => drags.push(event.x)
+  await mockMouse.drag(row.x, row.y, value.x + 4, value.y)
+  expect(renderer.getSelection()).toBeNull()
+  expect(drags.length).toBeGreaterThan(0)
+})

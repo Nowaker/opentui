@@ -200,6 +200,11 @@ export interface CliRendererConfig {
   // Focus the nearest focusable renderable on left click. Defaults to true.
   autoFocus?: boolean
 
+  // Let a left drag start a text selection from any cell, such as a blank row or the padding beside text,
+  // not only from selectable text. A press released without moving stays a click, and a press whose handler
+  // calls preventDefault keeps its own drag. Only selectable text is selected. Defaults to false.
+  selectionStartsAnywhere?: boolean
+
   // Choose where the renderer owns terminal space. Defaults to "alternate-screen".
   screenMode?: ScreenMode
 
@@ -1025,6 +1030,9 @@ export class CliRenderer extends EventEmitter implements RenderContext {
   private enableMouseMovement: boolean = false
   private _useMouse: boolean = true
   private autoFocus: boolean = true
+  public selectionStartsAnywhere: boolean = false
+  // A left press that started no selection, for its first drag to start one from.
+  private pendingSelection: { renderable: Renderable; x: number; y: number } | null = null
   private _screenMode: ScreenMode = "alternate-screen"
   private _footerHeight: number = DEFAULT_FOOTER_HEIGHT
   private _externalOutputMode: ExternalOutputMode = "passthrough"
@@ -1356,6 +1364,7 @@ export class CliRenderer extends EventEmitter implements RenderContext {
       this.enableMouseMovement = config.enableMouseMovement ?? true
       this._useMouse = config.useMouse ?? true
       this.autoFocus = config.autoFocus ?? true
+      this.selectionStartsAnywhere = config.selectionStartsAnywhere ?? false
       this.nextRenderBuffer = OptimizedBuffer.fromSession(
         this.lib,
         this.nativeSession.context,
@@ -3627,6 +3636,13 @@ export class CliRenderer extends EventEmitter implements RenderContext {
     this.lastOverRenderableNum = maybeRenderableId
     const maybeRenderable = Renderable.renderablesByNumber.get(maybeRenderableId)
 
+    const pending = this.pendingSelection
+    if (mouseEvent.type !== "drag" || mouseEvent.button !== MouseButton.LEFT) this.pendingSelection = null
+    if (pending && mouseEvent.type === "drag" && mouseEvent.button === MouseButton.LEFT) {
+      this.pendingSelection = null
+      this.beginSelection(pending.renderable.isDestroyed ? this.root : pending.renderable, pending.x, pending.y)
+    }
+
     if (
       mouseEvent.type === "down" &&
       mouseEvent.button === MouseButton.LEFT &&
@@ -3759,6 +3775,16 @@ export class CliRenderer extends EventEmitter implements RenderContext {
       this.currentSelection
     ) {
       this.clearSelection()
+    }
+
+    if (
+      this.selectionStartsAnywhere &&
+      !event?.defaultPrevented &&
+      mouseEvent.type === "down" &&
+      mouseEvent.button === MouseButton.LEFT &&
+      !mouseEvent.modifiers.ctrl
+    ) {
+      this.pendingSelection = { renderable: maybeRenderable ?? this.root, x: mouseEvent.x, y: mouseEvent.y }
     }
 
     return true
@@ -5173,7 +5199,11 @@ export class CliRenderer extends EventEmitter implements RenderContext {
    */
   public startSelection(renderable: Renderable, x: number, y: number, behavior: SelectionBehavior = "cell"): void {
     if (!renderable.selectable) return
+    this.beginSelection(renderable, x, y, behavior)
+  }
 
+  // Anchors on any renderable, selectable or not, so the selection follows it as it scrolls.
+  private beginSelection(renderable: Renderable, x: number, y: number, behavior: SelectionBehavior = "cell"): void {
     this.clearSelectionState()
     this.selectionContainers.push(renderable.parent || this.root)
     this.currentSelection = new Selection(renderable, { x, y }, { x, y }, behavior)
