@@ -1053,6 +1053,8 @@ export class CliRenderer extends EventEmitter implements RenderContext {
     moved: boolean
     extends: boolean
     aborted: boolean
+    // Focus loss cancelled a selection this gesture was making or about to make.
+    selectionCancelled: boolean
     released: boolean
     selection: Selection | null
     editor: boolean
@@ -3420,7 +3422,10 @@ export class CliRenderer extends EventEmitter implements RenderContext {
       this.shouldRestoreModesOnNextFocus = true
       // The release of a gesture in progress may come after focus returns, or never; the gesture is cancelled, so
       // that release is no click, and a selection it was dragging is dropped rather than copied.
-      if (this.pointerGesture) this.pointerGesture.aborted = true
+      if (this.pointerGesture && !this.pointerGesture.released) {
+        this.pointerGesture.aborted = true
+        this.pointerGesture.selectionCancelled = !!this.pendingSelection || !!this.currentSelection?.isDragging
+      }
       this.pendingSelection = null
       if (this.currentSelection?.isDragging) this.clearSelection()
       if (this._terminalFocusState !== false) {
@@ -3615,7 +3620,7 @@ export class CliRenderer extends EventEmitter implements RenderContext {
     }
   }
 
-  private processSingleMouseEvent(mouseEvent: RawMouseEvent): boolean {
+  private processSingleMouseEvent(mouseEvent: RawMouseEvent & { endsSelection?: boolean }): boolean {
     if (this._splitHeight > 0) {
       if (mouseEvent.y < this.renderOffset) {
         return false
@@ -3676,6 +3681,7 @@ export class CliRenderer extends EventEmitter implements RenderContext {
               moved: false,
               extends: mouseEvent.modifiers.ctrl && !!this.currentSelection,
               aborted: false,
+              selectionCancelled: false,
               released: false,
               selection: null,
               editor: !!maybeRenderable && isEditBufferRenderable(maybeRenderable),
@@ -3688,6 +3694,16 @@ export class CliRenderer extends EventEmitter implements RenderContext {
       else this.pointerGesture.released = true
     }
     const gesture = this.pointerGesture
+    // The release of a selection that focus loss cancelled ends a selection gesture all the same: it goes to
+    // onMouseDragEnd listeners everywhere, never to click handlers. A control that claimed its press keeps its release.
+    if (
+      this.selectionStartsAnywhere &&
+      mouseEvent.type === "up" &&
+      mouseEvent.button === MouseButton.LEFT &&
+      gesture?.selectionCancelled
+    ) {
+      mouseEvent = { ...mouseEvent, endsSelection: true }
+    }
     // Judged from the press cell and the cell of each motion or release, so a release that arrives somewhere else
     // without a motion event in between is a drag too.
     if (

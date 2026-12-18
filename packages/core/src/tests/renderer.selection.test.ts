@@ -655,3 +655,35 @@ test("selectionStartsAnywhere: a ctrl press that extends a selection is no click
   expect(renderer.getSelection()?.getSelectedText()).toBe("alpha beta ")
   expect(seen).toEqual(["drag-end"])
 })
+
+test("selectionStartsAnywhere: the release of a selection focus loss cancelled reaches onMouseDragEnd, not onMouseUp", async () => {
+  renderer.selectionStartsAnywhere = true
+  const { row, value } = await addPaddedRows()
+  const seen: string[] = []
+  row.onMouseUp = () => seen.push("up")
+  row.onMouseDragEnd = () => seen.push("drag-end")
+  await mockMouse.pressDown(row.x, row.y)
+  await mockMouse.moveTo(value.x + 3, value.y)
+  renderer.stdin.emit("data", Buffer.from("\x1b[O"))
+  renderer.stdin.emit("data", Buffer.from("\x1b[I"))
+  await mockMouse.release(value.x + 1, value.y)
+  expect(seen).not.toContain("up")
+  expect(seen).toContain("drag-end")
+})
+
+test("selectionStartsAnywhere: a control that claims its press still gets its release after focus loss", async () => {
+  renderer.selectionStartsAnywhere = true
+  const { row, value } = await addPaddedRows()
+  const seen: string[] = []
+  row.onMouseDown = (event) => event.preventDefault()
+  row.onMouseUp = () => seen.push("up")
+  row.onMouseDragEnd = () => seen.push("drag-end")
+  await mockMouse.pressDown(row.x, row.y)
+  await mockMouse.moveTo(value.x + 3, value.y)
+  renderer.stdin.emit("data", Buffer.from("\x1b[O"))
+  renderer.stdin.emit("data", Buffer.from("\x1b[I"))
+  await mockMouse.release(value.x + 1, value.y)
+  // A captured drag's release reaches the capture and the release target, both as ordinary releases.
+  expect(seen).toContain("up")
+  expect(renderer.pointerClick).toBe(false)
+})
