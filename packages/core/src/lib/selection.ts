@@ -1,5 +1,6 @@
 import { Renderable } from "../Renderable.js"
 import type { SelectionBehavior, ViewportBounds } from "../types.js"
+import { stringWidth } from "../platform/runtime.js"
 import { coordinateToCharacterIndex, fonts, getCharacterPositions } from "./ascii.font.js"
 
 class SelectionAnchor {
@@ -119,6 +120,12 @@ export class Selection {
 
   getSelectedText(): string {
     const selectedTextsByLine = new Map<number, Array<{ x: number; text: string }>>()
+    // Rows a selected renderable occupies, including the rows its soft-wrapped lines continue on.
+    const coveredRows = new Set<number>()
+    const bounds = this.bounds
+    const anchor = this.anchor
+    const start =
+      anchor.y < this._focus.y || (anchor.y === this._focus.y && anchor.x <= this._focus.x) ? anchor : this._focus
     const selectedRenderables = this._selectedRenderables
       // Sort by reading order: top-to-bottom, then left-to-right
       .sort((a, b) => {
@@ -134,25 +141,48 @@ export class Selection {
     for (const renderable of selectedRenderables) {
       const text = renderable.getSelectedText()
       if (!text) continue
+      // A renderable that begins above the selection contributes text from the selection's first row on.
+      const top = Math.max(renderable.y, bounds.y)
+      const bottom = Math.min(renderable.y + renderable.height, bounds.y + bounds.height) - 1
+      for (let y = top; y <= bottom; y += 1) coveredRows.add(y)
       const lines = text.split("\n")
       for (let index = 0; index < lines.length; index += 1) {
-        const y = renderable.y + index
+        const y = top + index
+        const x = index === 0 && top === start.y ? Math.max(renderable.x, start.x) : renderable.x
         const line = selectedTextsByLine.get(y) ?? []
-        line.push({ x: renderable.x, text: lines[index] })
+        line.push({ x, text: lines[index] })
         selectedTextsByLine.set(y, line)
       }
     }
 
-    return [...selectedTextsByLine.entries()]
-      .sort(([leftY], [rightY]) => leftY - rightY)
-      .map(([, line]) =>
-        line
-          .sort((left, right) => left.x - right.x)
-          .map((segment) => segment.text)
-          .join(""),
-      )
-      .join("\n")
+    const rows = [...selectedTextsByLine.keys()]
+    if (rows.length === 0) return ""
+    const last = Math.max(...rows)
+    const output: string[] = []
+    for (let y = Math.min(...rows); y <= last; y += 1) {
+      const line = selectedTextsByLine.get(y)
+      if (line) {
+        output.push(joinRow(line))
+        continue
+      }
+      // Rows no selected text occupies separate blocks on screen. A run of them, however tall its
+      // margins, padding or borders make it, reads as one blank line.
+      if (!coveredRows.has(y) && output.at(-1) !== "") output.push("")
+    }
+    return output.join("\n")
   }
+}
+
+// Renderables side by side on one row keep the columns between them, as spaces.
+function joinRow(segments: Array<{ x: number; text: string }>): string {
+  const sorted = segments.sort((left, right) => left.x - right.x)
+  let end = sorted[0].x
+  let text = ""
+  for (const segment of sorted) {
+    text += " ".repeat(Math.max(0, segment.x - end)) + segment.text
+    end = segment.x + stringWidth(segment.text)
+  }
+  return text
 }
 
 export interface LocalSelectionBounds {

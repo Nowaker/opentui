@@ -86,6 +86,7 @@ test("selected text joins same-row renderables without newlines", () => {
 test("selected text keeps newlines between different rows", () => {
   const top = new TextRenderable(renderer, {
     content: "First row",
+    position: "absolute",
     left: 0,
     top: 0,
     width: 9,
@@ -94,6 +95,7 @@ test("selected text keeps newlines between different rows", () => {
   })
   const bottom = new TextRenderable(renderer, {
     content: "Second row",
+    position: "absolute",
     left: 0,
     top: 1,
     width: 10,
@@ -139,6 +141,94 @@ test("selected text merges multiline same-row renderables by visual row", () => 
   renderer.updateSelection(right, right.x + right.width, right.y + 1, { finishDragging: true })
 
   expect(renderer.getSelection()?.getSelectedText()).toBe("A1\nB2")
+})
+
+test("selected text keeps one blank line for each run of empty rows between blocks", () => {
+  const column = new BoxRenderable(renderer, { flexDirection: "column", width: 30 })
+  const header = new TextRenderable(renderer, { content: "Thought: 20:03", selectable: true })
+  const body = new TextRenderable(renderer, { content: "First paragraph", marginTop: 1, selectable: true })
+  // Padding and a border make three empty rows before the command and two after its output.
+  const tool = new BoxRenderable(renderer, {
+    flexDirection: "column",
+    marginTop: 1,
+    paddingTop: 1,
+    paddingBottom: 1,
+    border: ["top", "bottom"],
+  })
+  const command = new TextRenderable(renderer, { content: "$ date", selectable: true })
+  const output = new TextRenderable(renderer, { content: "line one\nline two", marginTop: 1, selectable: true })
+  const footer = new TextRenderable(renderer, { content: "done", marginTop: 1, selectable: true })
+
+  tool.add(command)
+  tool.add(output)
+  column.add(header)
+  column.add(body)
+  column.add(tool)
+  column.add(footer)
+  renderer.root.add(column)
+  renderOnce()
+
+  renderer.startSelection(header, header.x, header.y)
+  renderer.updateSelection(footer, footer.x + footer.width, footer.y, { finishDragging: true })
+
+  expect(renderer.getSelection()?.getSelectedText()).toBe(
+    "Thought: 20:03\n\nFirst paragraph\n\n$ date\n\nline one\nline two\n\ndone",
+  )
+})
+
+test("selected text joins soft-wrapped rows without adding newlines or blank lines", () => {
+  const column = new BoxRenderable(renderer, { flexDirection: "column", width: 10 })
+  const wrapped = new TextRenderable(renderer, {
+    content: "alpha beta gamma\nend",
+    wrapMode: "word",
+    selectable: true,
+  })
+  const after = new TextRenderable(renderer, { content: "next", selectable: true })
+
+  column.add(wrapped)
+  column.add(after)
+  renderer.root.add(column)
+  renderOnce()
+  expect(wrapped.height).toBeGreaterThan(2)
+
+  renderer.startSelection(wrapped, wrapped.x, wrapped.y)
+  renderer.updateSelection(after, after.x + after.width, after.y, { finishDragging: true })
+
+  expect(renderer.getSelection()?.getSelectedText()).toBe("alpha beta gamma\nend\nnext")
+})
+
+test("selected text keeps the columns between same-row renderables as spaces", () => {
+  const row = new BoxRenderable(renderer, { flexDirection: "row", gap: 1, width: 20, height: 1 })
+  const arrow = new TextRenderable(renderer, { content: "▼", selectable: true })
+  const heading = new TextRenderable(renderer, { content: "Todo", selectable: true })
+  const summary = new TextRenderable(renderer, { content: "7+1/54", selectable: true })
+
+  row.add(arrow)
+  row.add(heading)
+  row.add(summary)
+  renderer.root.add(row)
+  renderOnce()
+
+  renderer.startSelection(arrow, arrow.x, arrow.y)
+  renderer.updateSelection(summary, summary.x + summary.width, summary.y, { finishDragging: true })
+
+  expect(renderer.getSelection()?.getSelectedText()).toBe("▼ Todo 7+1/54")
+})
+
+test("selected text starting inside a block keeps the blank line after it", () => {
+  const column = new BoxRenderable(renderer, { flexDirection: "column", width: 20 })
+  const block = new TextRenderable(renderer, { content: "one\ntwo\nthree", selectable: true })
+  const next = new TextRenderable(renderer, { content: "after", marginTop: 1, selectable: true })
+
+  column.add(block)
+  column.add(next)
+  renderer.root.add(column)
+  renderOnce()
+
+  renderer.startSelection(block, block.x + 1, block.y + 1)
+  renderer.updateSelection(next, next.x + next.width, next.y, { finishDragging: true })
+
+  expect(renderer.getSelection()?.getSelectedText()).toBe("wo\nthree\n\nafter")
 })
 
 async function addSelectableText(): Promise<TextRenderable> {
