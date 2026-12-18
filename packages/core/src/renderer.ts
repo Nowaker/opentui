@@ -203,7 +203,7 @@ export interface CliRendererConfig {
   // Let a left drag start a text selection from any cell, such as a blank row or the padding beside text,
   // not only from selectable text. A press released without moving stays a click, and a press whose handler
   // calls preventDefault keeps its own drag. Only selectable text is selected. A release that ends a drag or a
-  // ctrl-extended selection (pointerDragged) reaches onMouseDragEnd listeners instead of onMouseUp ones, so it
+  // ctrl-extended selection (anything but a pointerClick) reaches onMouseDragEnd listeners instead of onMouseUp ones, so it
   // runs no click handler. Defaults to false.
   selectionStartsAnywhere?: boolean
 
@@ -647,7 +647,7 @@ class ScrollbackSnapshotRenderContext extends EventEmitter implements RenderCont
     return this.currentFocusedRenderable
   }
   public requestSelectionUpdate(): void {}
-  public readonly pointerDragged = false
+  public readonly pointerClick = false
   public focusRenderable(renderable: Renderable): void {
     this.currentFocusedRenderable = renderable
   }
@@ -796,7 +796,7 @@ export class MouseEvent {
   public readonly target: Renderable | null
   public readonly currentTarget: Renderable | null = null
   public readonly isDragging?: boolean
-  // A release that ends a selection gesture (see CliRenderer.pointerDragged). It reaches onMouseDragEnd listeners
+  // A release that ends a selection gesture (see CliRenderer.pointerClick). It reaches onMouseDragEnd listeners
   // instead of onMouseUp ones, so no click handler runs for it.
   public readonly endsSelection?: boolean
   private _propagationStopped: boolean = false
@@ -1044,13 +1044,16 @@ export class CliRenderer extends EventEmitter implements RenderContext {
   // A left press that started no selection, for its first drag to start one from.
   private pendingSelection: { renderable: Renderable; x: number; y: number } | null = null
   // The left-button gesture in progress, or the last one: where it was pressed, whether the pointer has since
-  // moved far enough to be a drag, whether it extends an existing selection (a ctrl press), and the selection it
-  // started. Any press starts a new one (none for another button), and losing terminal focus drops it.
+  // moved far enough to be a drag, whether it extends an existing selection (a ctrl press), whether losing terminal
+  // focus cancelled it, whether its release arrived, and the selection it started. Any press starts a new one (none
+  // for another button); a second release with no press in between leaves none.
   private pointerGesture: {
     x: number
     y: number
     moved: boolean
     extends: boolean
+    aborted: boolean
+    released: boolean
     selection: Selection | null
     editor: boolean
   } | null = null
@@ -3415,8 +3418,11 @@ export class CliRenderer extends EventEmitter implements RenderContext {
     }
     if (sequence === "\x1b[O") {
       this.shouldRestoreModesOnNextFocus = true
-      // A release may never arrive, so a gesture left over from before must not judge the next one.
-      this.pointerGesture = null
+      // The release of a gesture in progress may come after focus returns, or never; the gesture is cancelled, so
+      // that release is no click, and a selection it was dragging is dropped rather than copied.
+      if (this.pointerGesture) this.pointerGesture.aborted = true
+      this.pendingSelection = null
+      if (this.currentSelection?.isDragging) this.clearSelection()
       if (this._terminalFocusState !== false) {
         this._terminalFocusState = false
         this.emit(CliRenderEvents.BLUR)
@@ -3669,10 +3675,17 @@ export class CliRenderer extends EventEmitter implements RenderContext {
               y: mouseEvent.y,
               moved: false,
               extends: mouseEvent.modifiers.ctrl && !!this.currentSelection,
+              aborted: false,
+              released: false,
               selection: null,
               editor: !!maybeRenderable && isEditBufferRenderable(maybeRenderable),
             }
           : null
+    }
+    if (mouseEvent.type === "up" && mouseEvent.button === MouseButton.LEFT && this.pointerGesture) {
+      // A release belongs to the press before it; one more release has no press and judges nothing.
+      if (this.pointerGesture.released) this.pointerGesture = null
+      else this.pointerGesture.released = true
     }
     const gesture = this.pointerGesture
     // Judged from the press cell and the cell of each motion or release, so a release that arrives somewhere else
@@ -3760,7 +3773,7 @@ export class CliRenderer extends EventEmitter implements RenderContext {
         const event = new MouseEvent(maybeRenderable, {
           ...mouseEvent,
           isDragging: true,
-          endsSelection: this.selectionStartsAnywhere && this.pointerDragged,
+          endsSelection: this.selectionStartsAnywhere && !this.pointerClick,
         })
         this.sendMouseEvent(maybeRenderable, event)
       }
@@ -5345,14 +5358,16 @@ export class CliRenderer extends EventEmitter implements RenderContext {
   }
 
   /**
-   * The verdict on the current or last left-button gesture: true when it is not a click, because the pointer moved
-   * (to another row, or more than one column from the press, by the release at the latest) or because the press
-   * extended an existing selection (ctrl). A release handler deciding between a click and a drag should ask this,
-   * not whether a selection holds text. A one-column slip is tolerated because a cell is about half as wide as it
-   * is tall. A press of another button, or losing terminal focus, clears it.
+   * The verdict on the left-button release being handled (or the last one): true only when it ends a gesture this
+   * renderer saw pressed and that is a click. Not a click when the pointer moved (to another row, or more than one
+   * column from the press, by the release at the latest), when the press extended an existing selection (ctrl),
+   * when losing terminal focus cancelled the gesture, or when no press came before the release. A release handler
+   * deciding between a click and a drag should ask this, not whether a selection holds text. A one-column slip is
+   * tolerated because a cell is about half as wide as it is tall.
    */
-  public get pointerDragged(): boolean {
-    return !!this.pointerGesture && (this.pointerGesture.moved || this.pointerGesture.extends)
+  public get pointerClick(): boolean {
+    const gesture = this.pointerGesture
+    return !!gesture && gesture.released && !gesture.moved && !gesture.extends && !gesture.aborted
   }
 
   public requestSelectionUpdate(): void {

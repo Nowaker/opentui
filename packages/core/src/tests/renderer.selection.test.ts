@@ -366,7 +366,13 @@ test("selectionStartsAnywhere: a drag starting on a box its own press replaced s
   renderer.selectionStartsAnywhere = true
   // A 1x1 host whose overlay overflows it, as an app's root box holding a dialog: a walk from the root skips it.
   const host = new BoxRenderable(renderer, { width: 1, height: 1 })
-  const column = new BoxRenderable(renderer, { position: "absolute", left: 0, top: 4, flexDirection: "column", width: 20 })
+  const column = new BoxRenderable(renderer, {
+    position: "absolute",
+    left: 0,
+    top: 4,
+    flexDirection: "column",
+    width: 20,
+  })
   const pressed = new BoxRenderable(renderer, { flexDirection: "row", paddingLeft: 2, height: 1 })
   const replacement = new BoxRenderable(renderer, { flexDirection: "row", paddingLeft: 2, height: 1 })
   replacement.add(new TextRenderable(renderer, { content: "Switch" }))
@@ -397,7 +403,7 @@ function textOnRelease(): () => string | undefined {
   return () => text
 }
 
-test("pointerDragged: a press that stays put or slips one column is a click; another row or two columns is a drag", async () => {
+test("pointerClick: a press that stays put or slips one column is a click; another row or two columns is a drag", async () => {
   const text = await addSelectableText()
   const ups: boolean[] = []
   text.onMouseUp = (event) => ups.push(event.isDragging ?? false)
@@ -406,7 +412,7 @@ test("pointerDragged: a press that stays put or slips one column is a click; ano
     if (dx || dy) await mockMouse.moveTo(text.x + 6 + dx, text.y + dy)
     await mockMouse.release(text.x + 6 + dx, text.y + dy)
     await renderOnce()
-    const result = { moved: renderer.pointerDragged, selected: renderer.getSelection()?.getSelectedText() ?? null }
+    const result = { moved: !renderer.pointerClick, selected: renderer.getSelection()?.getSelectedText() ?? null }
     renderer.clearSelection()
     return result
   }
@@ -418,11 +424,11 @@ test("pointerDragged: a press that stays put or slips one column is a click; ano
   expect(ups.slice(0, 3)).toEqual([false, false, false])
 })
 
-test("pointerDragged: a drag between blank cells moves without selecting", async () => {
+test("pointerClick: a drag between blank cells moves without selecting", async () => {
   renderer.selectionStartsAnywhere = true
   const { row } = await addPaddedRows()
   await mockMouse.drag(row.x, row.y - 1, row.x + 1, row.y)
-  expect(renderer.pointerDragged).toBe(true)
+  expect(renderer.pointerClick).toBe(false)
   expect(renderer.getSelection()?.getSelectedText() ?? "").toBe("")
 })
 
@@ -554,7 +560,9 @@ test("selectionStartsAnywhere: a drag from a margin outside the scrolled content
 test("selectionStartsAnywhere: a drag from the margin beside one multi-line text starts at the line beside the press", async () => {
   renderer.selectionStartsAnywhere = true
   const column = new BoxRenderable(renderer, { flexDirection: "column", paddingLeft: 3, width: 20 })
-  const block = new TextRenderable(renderer, { content: Array.from({ length: 6 }, (_, index) => `Line ${index + 1}`).join("\n") })
+  const block = new TextRenderable(renderer, {
+    content: Array.from({ length: 6 }, (_, index) => `Line ${index + 1}`).join("\n"),
+  })
   column.add(block)
   renderer.root.add(column)
   await renderOnce()
@@ -563,34 +571,64 @@ test("selectionStartsAnywhere: a drag from the margin beside one multi-line text
   expect(copied()).toBe("Line 3\nLine 4")
 })
 
-test("pointerDragged: a release in another cell with no motion event in between is a drag and selects", async () => {
+test("pointerClick: a release in another cell with no motion event in between is a drag and selects", async () => {
   renderer.selectionStartsAnywhere = true
   const { row, value } = await addPaddedRows()
   const copied = textOnRelease()
   await mockMouse.pressDown(row.x, row.y)
   await mockMouse.release(value.x + 3, value.y)
-  expect(renderer.pointerDragged).toBe(true)
+  expect(renderer.pointerClick).toBe(false)
   expect(copied()).toBe("Worl")
 })
 
-test("pointerDragged: a right or middle press after a left drag starts over as no drag", async () => {
+test("pointerClick: a right or middle press after a left click leaves no left verdict behind", async () => {
   const text = await addSelectableText()
-  await mockMouse.drag(text.x, text.y, text.x + 5, text.y)
-  expect(renderer.pointerDragged).toBe(true)
+  await mockMouse.click(text.x + 2, text.y)
+  expect(renderer.pointerClick).toBe(true)
   for (const button of [MouseButtons.RIGHT, MouseButtons.MIDDLE]) {
     await mockMouse.pressDown(text.x + 2, text.y, button)
-    expect(renderer.pointerDragged).toBe(false)
+    expect(renderer.pointerClick).toBe(false)
     await mockMouse.release(text.x + 2, text.y, button)
-    expect(renderer.pointerDragged).toBe(false)
+    expect(renderer.pointerClick).toBe(false)
   }
 })
 
-test("pointerDragged: losing terminal focus drops the gesture", async () => {
+test("pointerClick: a release with no press before it is no click", async () => {
   const text = await addSelectableText()
-  await mockMouse.drag(text.x, text.y, text.x + 5, text.y)
-  expect(renderer.pointerDragged).toBe(true)
+  const ups: boolean[] = []
+  text.onMouseUp = () => ups.push(renderer.pointerClick)
+  // Before any press, and again after a click's own release.
+  await mockMouse.release(text.x + 2, text.y)
+  await mockMouse.click(text.x + 2, text.y)
+  await mockMouse.release(text.x + 2, text.y)
+  expect(ups).toEqual([false, true, false])
+})
+
+test("pointerClick: losing terminal focus mid-drag cancels the gesture: its selection is dropped and its release is no click", async () => {
+  renderer.selectionStartsAnywhere = true
+  const { row, value } = await addPaddedRows()
+  const seen: string[] = []
+  row.onMouseUp = () => seen.push(renderer.pointerClick ? "click" : "up")
+  row.onMouseDragEnd = () => seen.push("drag-end")
+  let selections = 0
+  renderer.on(CliRenderEvents.SELECTION, () => selections++)
+  await mockMouse.pressDown(row.x, row.y)
+  await mockMouse.moveTo(value.x + 3, value.y)
+  expect(renderer.getSelection()?.getSelectedText()).toBe("Worl")
   renderer.stdin.emit("data", Buffer.from("\x1b[O"))
-  expect(renderer.pointerDragged).toBe(false)
+  renderer.stdin.emit("data", Buffer.from("\x1b[I"))
+  expect(renderer.getSelection()).toBeNull()
+  // The button is still held: more motion selects nothing, and the release runs no click.
+  await mockMouse.moveTo(value.x + 1, value.y)
+  expect(renderer.getSelection()).toBeNull()
+  await mockMouse.release(value.x + 1, value.y)
+  expect(renderer.pointerClick).toBe(false)
+  expect(renderer.getSelection()).toBeNull()
+  expect(selections).toBe(0)
+  expect(seen).not.toContain("click")
+  // The next gesture judges afresh.
+  await mockMouse.click(value.x + 1, value.y)
+  expect(seen.at(-1)).toBe("click")
 })
 
 test("selectionStartsAnywhere: a drag's release reaches onMouseDragEnd, not onMouseUp; a click's reaches onMouseUp", async () => {
@@ -613,7 +651,7 @@ test("selectionStartsAnywhere: a ctrl press that extends a selection is no click
   renderer.startSelection(text, text.x, text.y)
   renderer.updateSelection(text, text.x + 5, text.y, { finishDragging: true })
   await mockMouse.click(text.x + 10, text.y, MouseButtons.LEFT, { modifiers: { ctrl: true } })
-  expect(renderer.pointerDragged).toBe(true)
+  expect(renderer.pointerClick).toBe(false)
   expect(renderer.getSelection()?.getSelectedText()).toBe("alpha beta ")
   expect(seen).toEqual(["drag-end"])
 })
