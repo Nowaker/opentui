@@ -3665,11 +3665,8 @@ export class CliRenderer extends EventEmitter implements RenderContext {
     if (mouseEvent.type !== "drag" || mouseEvent.button !== MouseButton.LEFT) this.pendingSelection = null
     if (pending && mouseEvent.type === "drag" && mouseEvent.button === MouseButton.LEFT && gesture?.moved) {
       this.pendingSelection = null
-      // A press whose handler redrew what it landed on left it detached; anchor on what is under the press now.
-      const anchor = this.isWithinContainer(pending.renderable, this.root)
-        ? pending.renderable
-        : (Renderable.renderablesByNumber.get(this.hitTest(pending.x, pending.y)) ?? this.root)
-      this.beginSelection(anchor, pending.x, pending.y)
+      const anchor = this.pendingAnchor(pending, mouseEvent.x)
+      this.beginSelection(anchor.renderable, anchor.x, pending.y)
       gesture.selection = this.currentSelection
     }
 
@@ -5337,6 +5334,28 @@ export class CliRenderer extends EventEmitter implements RenderContext {
       const maybeRenderable = Renderable.renderablesByNumber.get(maybeRenderableId)
 
       this.updateSelection(maybeRenderable, pointer.x, pointer.y)
+    }
+  }
+
+  // What a selection started from a blank cell is anchored on, so the selection follows it as it scrolls: the first
+  // selectable text on the press row in the direction the drag went (rightward for a vertical drag), which is what
+  // the user started at, even from a margin outside the scrolled content. A press left of that text starts at the
+  // text's left edge, the same point on screen, because a text buffer reads a column before its first as the start
+  // of its whole text. With no text on the row, the pressed renderable while it is still in the tree, and otherwise
+  // (a press whose handler redrew what it landed on left it detached) what is under the press now.
+  private pendingAnchor(
+    pending: { renderable: Renderable; x: number; y: number },
+    dragX: number,
+  ): { renderable: Renderable; x: number } {
+    const step = dragX < pending.x ? -1 : 1
+    for (let x = pending.x; x >= 0 && x < this.width; x += step) {
+      const hit = Renderable.renderablesByNumber.get(this.hitTest(x, pending.y))
+      if (hit?.selectable && !hit.isDestroyed) return { renderable: hit, x: Math.max(pending.x, Math.trunc(hit.x)) }
+    }
+    if (this.isWithinContainer(pending.renderable, this.root)) return { renderable: pending.renderable, x: pending.x }
+    return {
+      renderable: Renderable.renderablesByNumber.get(this.hitTest(pending.x, pending.y)) ?? this.root,
+      x: pending.x,
     }
   }
 

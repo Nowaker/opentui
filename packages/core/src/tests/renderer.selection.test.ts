@@ -528,3 +528,36 @@ test("a block's own trailing empty line stays apart from the gap below it", () =
 
   expect(renderer.getSelection()?.getSelectedText()).toBe("code\n\n\nafter")
 })
+
+test("selectionStartsAnywhere: a drag from a margin outside the scrolled content follows the line beside the press", async () => {
+  renderer.selectionStartsAnywhere = true
+  const column = new BoxRenderable(renderer, { flexDirection: "column", paddingLeft: 2, width: 22, height: 6 })
+  const scroll = new ScrollBoxRenderable(renderer, { width: 20, height: 6, scrollY: true })
+  const lines = Array.from({ length: 12 }, (_, index) => new TextRenderable(renderer, { content: `Line ${index + 1}` }))
+  for (const line of lines) scroll.add(line)
+  column.add(scroll)
+  renderer.root.add(column)
+  await renderOnce()
+  const copied = textOnRelease()
+  const end = { x: lines[3].x + 6, y: lines[3].y }
+  await mockMouse.pressDown(column.x, lines[1].y)
+  await mockMouse.moveTo(end.x, end.y)
+  await mockMouse.scroll(end.x, end.y, "down")
+  await renderOnce()
+  expect(scroll.scrollTop).toBeGreaterThan(0)
+  await mockMouse.release(end.x, end.y)
+  const last = 4 + scroll.scrollTop
+  expect(copied()).toBe(Array.from({ length: last - 1 }, (_, index) => `Line ${index + 2}`).join("\n"))
+})
+
+test("selectionStartsAnywhere: a drag from the margin beside one multi-line text starts at the line beside the press", async () => {
+  renderer.selectionStartsAnywhere = true
+  const column = new BoxRenderable(renderer, { flexDirection: "column", paddingLeft: 3, width: 20 })
+  const block = new TextRenderable(renderer, { content: Array.from({ length: 6 }, (_, index) => `Line ${index + 1}`).join("\n") })
+  column.add(block)
+  renderer.root.add(column)
+  await renderOnce()
+  const copied = textOnRelease()
+  await mockMouse.drag(column.x, block.y + 2, block.x + 6, block.y + 3)
+  expect(copied()).toBe("Line 3\nLine 4")
+})
