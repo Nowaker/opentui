@@ -3640,7 +3640,11 @@ export class CliRenderer extends EventEmitter implements RenderContext {
     if (mouseEvent.type !== "drag" || mouseEvent.button !== MouseButton.LEFT) this.pendingSelection = null
     if (pending && mouseEvent.type === "drag" && mouseEvent.button === MouseButton.LEFT) {
       this.pendingSelection = null
-      this.beginSelection(pending.renderable.isDestroyed ? this.root : pending.renderable, pending.x, pending.y)
+      // A press whose handler redrew what it landed on left it detached; anchor on what is under the press now.
+      const anchor = this.isWithinContainer(pending.renderable, this.root)
+        ? pending.renderable
+        : (Renderable.renderablesByNumber.get(this.hitTest(pending.x, pending.y)) ?? this.root)
+      this.beginSelection(anchor, pending.x, pending.y)
     }
 
     if (

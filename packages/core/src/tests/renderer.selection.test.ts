@@ -358,3 +358,29 @@ test("selected text measures a column gap from where the renderable on its left 
 
   expect(renderer.getSelection()?.getSelectedText()).toBe("Slot 2026-11-28T12:45Z: Ship")
 })
+
+test("selectionStartsAnywhere: a drag starting on a box its own press replaced selects from the replacement", async () => {
+  renderer.selectionStartsAnywhere = true
+  // A 1x1 host whose overlay overflows it, as an app's root box holding a dialog: a walk from the root skips it.
+  const host = new BoxRenderable(renderer, { width: 1, height: 1 })
+  const column = new BoxRenderable(renderer, { position: "absolute", left: 0, top: 4, flexDirection: "column", width: 20 })
+  const pressed = new BoxRenderable(renderer, { flexDirection: "row", paddingLeft: 2, height: 1 })
+  const replacement = new BoxRenderable(renderer, { flexDirection: "row", paddingLeft: 2, height: 1 })
+  replacement.add(new TextRenderable(renderer, { content: "Switch" }))
+  pressed.add(new TextRenderable(renderer, { content: "Switch" }))
+  // As a list redraws its rows when a press moves its highlight.
+  pressed.onMouseDown = () => {
+    column.remove(pressed)
+    column.add(replacement)
+  }
+  column.add(pressed)
+  host.add(column)
+  renderer.root.add(host)
+  await renderOnce()
+  const { x, y } = pressed
+  await mockMouse.pressDown(x, y)
+  await renderOnce()
+  await mockMouse.moveTo(x + 6, y)
+  expect(renderer.getSelection()?.getSelectedText()).toBe("Switc")
+  await mockMouse.release(x + 6, y)
+})
