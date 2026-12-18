@@ -267,15 +267,32 @@ describe("TextRenderable Selection", () => {
         selectable: true,
       })
 
-      await currentMouse.drag(text.x, text.y, text.x + 1, text.y)
+      // The selection stays while the button is held; releasing a one-column slip makes it a click.
+      await currentMouse.pressDown(text.x, text.y)
+      await currentMouse.moveTo(text.x + 1, text.y)
       await renderOnce()
 
       const selection = text.getSelection()
       expect(selection).not.toBe(null)
       expect(selection!.start).toBe(0)
       expect(selection!.end).toBe(1)
-
       expect(text.getSelectedText()).toBe("A")
+
+      await currentMouse.release(text.x + 1, text.y)
+      await renderOnce()
+      expect(text.getSelection()).toBe(null)
+    })
+
+    it("should keep a two-column drag selection after release", async () => {
+      const { text } = await createTextRenderable(currentRenderer, {
+        content: "AB",
+        selectable: true,
+      })
+
+      await currentMouse.drag(text.x, text.y, text.x + 2, text.y)
+      await renderOnce()
+
+      expect(text.getSelectedText()).toBe("AB")
     })
 
     it("should handle zero-width selection", async () => {

@@ -1,5 +1,6 @@
 import { Renderable } from "../Renderable.js"
-import type { SelectionBehavior, ViewportBounds } from "../types.js"
+import { stringWidth } from "../platform/runtime.js"
+import type { LineInfoProvider, SelectionBehavior, ViewportBounds } from "../types.js"
 import { coordinateToCharacterIndex, fonts, getCharacterPositions } from "./ascii.font.js"
 
 class SelectionAnchor {
@@ -145,11 +146,15 @@ export class Selection {
       const bottom = Math.min(renderable.y + renderable.height, bounds.y + bounds.height) - 1
       for (let y = top; y <= bottom; y += 1) coveredRows.add(y)
       const lines = text.split("\n")
+      const drawn = drawnLines(renderable, top, bottom, lines.length)
       for (let index = 0; index < lines.length; index += 1) {
-        const y = top + index
-        const x = index === 0 && top === start.y ? Math.max(renderable.x, start.x) : renderable.x
+        const y = drawn?.[index].y ?? top + index
+        const x = index === 0 && y === start.y ? Math.max(renderable.x, start.x) : renderable.x
+        const end = drawn
+          ? renderable.x + drawn[index].width
+          : Math.min(renderable.x + renderable.width, x + stringWidth(lines[index]))
         const line = selectedTextsByLine.get(y) ?? []
-        line.push({ x, end: renderable.x + renderable.width, text: lines[index] })
+        line.push({ x, end, text: lines[index] })
         selectedTextsByLine.set(y, line)
       }
     }
@@ -158,22 +163,52 @@ export class Selection {
     if (rows.length === 0) return ""
     const last = Math.max(...rows)
     const output: string[] = []
+    let gap = false
     for (let y = Math.min(...rows); y <= last; y += 1) {
       const line = selectedTextsByLine.get(y)
       if (line) {
         output.push(joinRow(line))
+        gap = false
         continue
       }
       // Rows no selected text occupies separate blocks on screen. A run of them, however tall its
-      // margins, padding or borders make it, reads as one blank line.
-      if (!coveredRows.has(y) && output.at(-1) !== "") output.push("")
+      // margins, padding or borders make it, reads as one blank line. An empty line a renderable
+      // draws itself, such as a code block's last line, is text and stays its own line.
+      if (!coveredRows.has(y) && !gap) {
+        output.push("")
+        gap = true
+      }
     }
     return output.join("\n")
   }
 }
 
+// Where each selected logical line is drawn: the screen row it starts on and how wide its first row is.
+// A text renderable reports which logical line each of its rows draws, so a soft-wrapped line takes all
+// of its rows and the next line starts below them. A renderable without that layout draws one line per
+// row, and the caller measures its text instead.
+function drawnLines(
+  renderable: Renderable,
+  top: number,
+  bottom: number,
+  count: number,
+): Array<{ y: number; width: number }> | undefined {
+  const layout = renderable as Renderable & Partial<LineInfoProvider> & { scrollY?: number }
+  const info = layout.lineInfo
+  if (!info || bottom < top) return
+  const offset = (layout.scrollY ?? 0) - renderable.y
+  const lines: Array<{ y: number; width: number }> = []
+  for (let y = top; y <= bottom; y += 1) {
+    const source = info.lineSources[y + offset]
+    if (source === undefined) break
+    if (y === top || source !== info.lineSources[y + offset - 1]) lines.push({ y, width: info.lineWidthCols[y + offset] ?? 0 })
+  }
+  // The last row a selection reaches may hold none of the renderable's text; its line is not in the copy.
+  return lines.length >= count ? lines.slice(0, count) : undefined
+}
+
 // Renderables side by side on one row keep the columns between them, as spaces. A gap is
-// measured from where the renderable on its left ends on screen, not from its text, because a
+// measured from where the text on its left is drawn to end, not from the copied text, because a
 // renderable may copy text other than what it draws.
 function joinRow(segments: Array<{ x: number; end: number; text: string }>): string {
   const sorted = segments.sort((left, right) => left.x - right.x)

@@ -129,7 +129,8 @@ describe("EmbeddedTerminalRenderable", () => {
     await setup.renderOnce()
     expect(terminal.hasSelection()).toBe(false)
     expect(terminal.getSelectedText()).toBe("")
-    expect(setup.renderer.getSelection()?.getSelectedText()).toBe("")
+    // A press released where it went down is a click and leaves no selection behind.
+    expect(setup.renderer.getSelection()).toBeNull()
     expect(setup.captureSpans().lines).toEqual(original)
 
     setup.renderer.clearSelection()
@@ -140,7 +141,8 @@ describe("EmbeddedTerminalRenderable", () => {
     expect(terminal.getSelectedText()).toBe("el")
     expect(setup.captureSpans().lines).not.toEqual(original)
 
-    // Crossing the threshold once enables normal selection, even back at the anchor.
+    // Crossing the renderer's click tolerance (two columns) once keeps the selection, even back at the anchor.
+    await setup.mockMouse.moveTo(3, 0)
     await setup.mockMouse.moveTo(1, 0)
     await setup.mockMouse.release(1, 0)
     await setup.renderOnce()

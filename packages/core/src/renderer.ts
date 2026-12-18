@@ -645,6 +645,7 @@ class ScrollbackSnapshotRenderContext extends EventEmitter implements RenderCont
     return this.currentFocusedRenderable
   }
   public requestSelectionUpdate(): void {}
+  public readonly pointerMoved = false
   public focusRenderable(renderable: Renderable): void {
     this.currentFocusedRenderable = renderable
   }
@@ -1033,6 +1034,10 @@ export class CliRenderer extends EventEmitter implements RenderContext {
   public selectionStartsAnywhere: boolean = false
   // A left press that started no selection, for its first drag to start one from.
   private pendingSelection: { renderable: Renderable; x: number; y: number } | null = null
+  // The left-button gesture in progress, or the last one: where it was pressed, whether the pointer has
+  // since moved far enough to be a drag, and the selection it started.
+  private pointerGesture: { x: number; y: number; moved: boolean; selection: Selection | null; editor: boolean } | null =
+    null
   private _screenMode: ScreenMode = "alternate-screen"
   private _footerHeight: number = DEFAULT_FOOTER_HEIGHT
   private _externalOutputMode: ExternalOutputMode = "passthrough"
@@ -3628,6 +3633,8 @@ export class CliRenderer extends EventEmitter implements RenderContext {
         const event = new MouseEvent(scrollTarget, mouseEvent)
         this.sendMouseEvent(scrollTarget, event)
       }
+      // The scroll moved what a dragging selection covers while the pointer stood still.
+      if (this.currentSelection?.isDragging) this.requestSelectionUpdate()
       return true
     }
 
@@ -3636,15 +3643,34 @@ export class CliRenderer extends EventEmitter implements RenderContext {
     this.lastOverRenderableNum = maybeRenderableId
     const maybeRenderable = Renderable.renderablesByNumber.get(maybeRenderableId)
 
+    if (mouseEvent.type === "down" && mouseEvent.button === MouseButton.LEFT) {
+      this.pointerGesture = {
+        x: mouseEvent.x,
+        y: mouseEvent.y,
+        moved: false,
+        selection: null,
+        editor: !!maybeRenderable && isEditBufferRenderable(maybeRenderable),
+      }
+    }
+    const gesture = this.pointerGesture
+    if (
+      gesture &&
+      mouseEvent.type === "drag" &&
+      (mouseEvent.y !== gesture.y || Math.abs(mouseEvent.x - gesture.x) > 1)
+    ) {
+      gesture.moved = true
+    }
+
     const pending = this.pendingSelection
     if (mouseEvent.type !== "drag" || mouseEvent.button !== MouseButton.LEFT) this.pendingSelection = null
-    if (pending && mouseEvent.type === "drag" && mouseEvent.button === MouseButton.LEFT) {
+    if (pending && mouseEvent.type === "drag" && mouseEvent.button === MouseButton.LEFT && gesture?.moved) {
       this.pendingSelection = null
       // A press whose handler redrew what it landed on left it detached; anchor on what is under the press now.
       const anchor = this.isWithinContainer(pending.renderable, this.root)
         ? pending.renderable
         : (Renderable.renderablesByNumber.get(this.hitTest(pending.x, pending.y)) ?? this.root)
       this.beginSelection(anchor, pending.x, pending.y)
+      gesture.selection = this.currentSelection
     }
 
     if (
@@ -3667,6 +3693,7 @@ export class CliRenderer extends EventEmitter implements RenderContext {
           mouseEvent.y,
           this.nextClickBehavior(maybeRenderable, mouseEvent.x, mouseEvent.y),
         )
+        if (gesture) gesture.selection = this.currentSelection
         this.dispatchMouseEvent(maybeRenderable, mouseEvent)
         return true
       }
@@ -3686,7 +3713,25 @@ export class CliRenderer extends EventEmitter implements RenderContext {
       return true
     }
 
+    // A press that did not move is a click: the cell selection it started is dropped, and the release goes out
+    // as an ordinary one below. Word and line selections from repeated clicks stay, and so does a one-column
+    // selection in an editor, where selecting a single character that way is ordinary editing.
+    if (
+      mouseEvent.type === "up" &&
+      mouseEvent.button === MouseButton.LEFT &&
+      this.currentSelection?.isDragging &&
+      gesture &&
+      !gesture.moved &&
+      !gesture.editor &&
+      gesture.selection === this.currentSelection &&
+      this.currentSelection.behavior === "cell"
+    ) {
+      this.clearSelectionState()
+    }
+
     if (mouseEvent.type === "up" && mouseEvent.button === MouseButton.LEFT && this.currentSelection?.isDragging) {
+      // Read the selection where the pointer is now, after anything that moved since its last motion event.
+      this.updateSelection(maybeRenderable, mouseEvent.x, mouseEvent.y)
       if (maybeRenderable) {
         const event = new MouseEvent(maybeRenderable, {
           ...mouseEvent,
@@ -5247,8 +5292,15 @@ export class CliRenderer extends EventEmitter implements RenderContext {
         const currentContainer = this.selectionContainers[this.selectionContainers.length - 1]
 
         if (!currentRenderable || !this.isWithinContainer(currentRenderable, currentContainer)) {
-          const parentContainer = currentContainer.parent || this.root
-          this.selectionContainers.push(parentContainer)
+          // A fast drag can cross several containers between two motion events; climb until one holds the pointer.
+          let container = currentContainer
+          do {
+            container = container.parent || this.root
+            this.selectionContainers.push(container)
+          } while (
+            container !== this.root &&
+            (!currentRenderable || !this.isWithinContainer(currentRenderable, container))
+          )
         } else if (currentRenderable && this.selectionContainers.length > 1) {
           let containerIndex = this.selectionContainers.indexOf(currentRenderable)
 
@@ -5265,6 +5317,16 @@ export class CliRenderer extends EventEmitter implements RenderContext {
 
       this.notifySelectablesOfSelectionChange()
     }
+  }
+
+  /**
+   * Whether the current or last left-button gesture moved: to another row, or more than one column from where it
+   * was pressed. A gesture that did not move is a click, and a release handler deciding between a click and a
+   * drag should ask this, not whether a selection holds text. A one-column slip is tolerated because a cell is
+   * about half as wide as it is tall.
+   */
+  public get pointerMoved(): boolean {
+    return this.pointerGesture?.moved ?? false
   }
 
   public requestSelectionUpdate(): void {

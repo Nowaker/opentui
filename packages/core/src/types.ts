@@ -174,6 +174,8 @@ export interface RenderContext extends EventEmitter {
   hasSelection: boolean
   getSelection: () => Selection | null
   requestSelectionUpdate: () => void
+  // Whether the current or last left-button gesture moved far enough to be a drag rather than a click.
+  readonly pointerMoved: boolean
   currentFocusedRenderable: Renderable | null
   currentFocusedEditor: EditBufferRenderable | null
   focusRenderable: (renderable: Renderable) => void

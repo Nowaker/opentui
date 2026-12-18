@@ -3,6 +3,8 @@ import { createTestRenderer, type MockMouse, type TestRenderer } from "../testin
 import { ManualClock } from "../testing/manual-clock.js"
 import { BoxRenderable } from "../renderables/Box.js"
 import { TextRenderable } from "../renderables/Text.js"
+import { ScrollBoxRenderable } from "../renderables/ScrollBox.js"
+import { CliRenderEvents } from "../renderer.js"
 
 let renderer: TestRenderer
 let renderOnce: () => Promise<void>
@@ -383,4 +385,146 @@ test("selectionStartsAnywhere: a drag starting on a box its own press replaced s
   await mockMouse.moveTo(x + 6, y)
   expect(renderer.getSelection()?.getSelectedText()).toBe("Switc")
   await mockMouse.release(x + 6, y)
+})
+
+// What the renderer's selection holds when a release finishes it, which is what copy-on-select copies.
+function textOnRelease(): () => string | undefined {
+  let text: string | undefined
+  renderer.once(CliRenderEvents.SELECTION, (selection) => {
+    text = selection.getSelectedText()
+  })
+  return () => text
+}
+
+test("pointerMoved: a press that stays put or slips one column is a click; another row or two columns is a drag", async () => {
+  const text = await addSelectableText()
+  const ups: boolean[] = []
+  text.onMouseUp = (event) => ups.push(event.isDragging ?? false)
+  const gesture = async (dx: number, dy: number) => {
+    await mockMouse.pressDown(text.x + 6, text.y)
+    if (dx || dy) await mockMouse.moveTo(text.x + 6 + dx, text.y + dy)
+    await mockMouse.release(text.x + 6 + dx, text.y + dy)
+    await renderOnce()
+    const result = { moved: renderer.pointerMoved, selected: renderer.getSelection()?.getSelectedText() ?? null }
+    renderer.clearSelection()
+    return result
+  }
+  expect(await gesture(0, 0)).toEqual({ moved: false, selected: null })
+  expect(await gesture(1, 0)).toEqual({ moved: false, selected: null })
+  expect(await gesture(-1, 0)).toEqual({ moved: false, selected: null })
+  expect(await gesture(2, 0)).toEqual({ moved: true, selected: "bet" })
+  // The clicks reached the text as plain releases.
+  expect(ups.slice(0, 3)).toEqual([false, false, false])
+})
+
+test("pointerMoved: a drag between blank cells moves without selecting", async () => {
+  renderer.selectionStartsAnywhere = true
+  const { row } = await addPaddedRows()
+  await mockMouse.drag(row.x, row.y - 1, row.x + 1, row.y)
+  expect(renderer.pointerMoved).toBe(true)
+  expect(renderer.getSelection()?.getSelectedText() ?? "").toBe("")
+})
+
+test("a double-click keeps its word selection after the release", async () => {
+  const text = await addSelectableText()
+  await mockMouse.doubleClick(text.x + 7, text.y)
+  await renderOnce()
+  expect(renderer.getSelection()?.getSelectedText()).toBe("beta")
+})
+
+async function addScrolledLines(paddingLeft = 0) {
+  const scroll = new ScrollBoxRenderable(renderer, { width: 20, height: 6, scrollY: true, paddingLeft })
+  const lines = Array.from({ length: 12 }, (_, index) => new TextRenderable(renderer, { content: `Line ${index + 1}` }))
+  for (const line of lines) scroll.add(line)
+  renderer.root.add(scroll)
+  await renderOnce()
+  return { scroll, lines }
+}
+
+test("a wheel during a drag reaches the release: the line scrolled under the pointer is copied", async () => {
+  const { scroll, lines } = await addScrolledLines()
+  const copied = textOnRelease()
+  const end = { x: lines[5].x + 6, y: lines[5].y }
+  await mockMouse.pressDown(lines[1].x, lines[1].y)
+  await mockMouse.moveTo(end.x, end.y)
+  await mockMouse.scroll(end.x, end.y, "down")
+  await renderOnce()
+  expect(scroll.scrollTop).toBeGreaterThan(0)
+  await mockMouse.release(end.x, end.y)
+  const last = 6 + scroll.scrollTop
+  expect(copied()).toBe(Array.from({ length: last - 1 }, (_, index) => `Line ${index + 2}`).join("\n"))
+})
+
+test("selectionStartsAnywhere: a drag from the margin through a wheel keeps a newline between lines", async () => {
+  renderer.selectionStartsAnywhere = true
+  const { scroll, lines } = await addScrolledLines(2)
+  const copied = textOnRelease()
+  const end = { x: lines[3].x + 6, y: lines[3].y }
+  await mockMouse.pressDown(scroll.x, lines[1].y)
+  await mockMouse.moveTo(end.x, end.y)
+  await mockMouse.scroll(end.x, end.y, "down")
+  await renderOnce()
+  await mockMouse.release(end.x, end.y)
+  const last = 4 + scroll.scrollTop
+  expect(copied()).toBe(Array.from({ length: last - 1 }, (_, index) => `Line ${index + 2}`).join("\n"))
+})
+
+test("a fast drag that crosses into another container in one motion selects through its destination", async () => {
+  const columns = new BoxRenderable(renderer, { flexDirection: "row", width: 40, height: 2 })
+  const left = new BoxRenderable(renderer, { flexDirection: "column", width: 20 })
+  const right = new BoxRenderable(renderer, { flexDirection: "column", width: 20 })
+  const panes = [left, right].map((pane) => {
+    const inner = new BoxRenderable(renderer, { flexDirection: "column" })
+    pane.add(inner)
+    columns.add(pane)
+    return inner
+  })
+  const start = new TextRenderable(renderer, { content: "alpha" })
+  const destination = new TextRenderable(renderer, { content: "omega" })
+  panes[0].add(start)
+  panes[1].add(destination)
+  renderer.root.add(columns)
+  await renderOnce()
+  const copied = textOnRelease()
+  await mockMouse.pressDown(start.x, start.y)
+  await mockMouse.moveTo(destination.x + 5, destination.y)
+  await mockMouse.release(destination.x + 5, destination.y)
+  expect(copied()).toBe("alpha               omega")
+})
+
+test("a soft-wrapped line takes all its rows, so the next line pairs with the label beside it", () => {
+  const row = new BoxRenderable(renderer, { flexDirection: "row", width: 30 })
+  const transcript = new TextRenderable(renderer, {
+    content: "alpha beta gamma\nnext",
+    width: 10,
+    wrapMode: "word",
+  })
+  const sidebar = new TextRenderable(renderer, { content: "A\nB\nC\nD", width: 5, marginLeft: 2 })
+  row.add(transcript)
+  row.add(sidebar)
+  renderer.root.add(row)
+  renderOnce()
+  expect(transcript.lineInfo.lineSources.slice(0, 3)).toEqual([0, 0, 1])
+
+  renderer.startSelection(transcript, transcript.x, transcript.y)
+  renderer.updateSelection(sidebar, sidebar.x + 1, sidebar.y + 2, { finishDragging: true })
+
+  // The wrapped line's rows hold A and B; "next" is drawn on C's row.
+  expect(renderer.getSelection()?.getSelectedText()).toBe("alpha beta gamma  A\nB\nnext        C")
+})
+
+test("a block's own trailing empty line stays apart from the gap below it", () => {
+  const column = new BoxRenderable(renderer, { flexDirection: "column", width: 20 })
+  const block = new TextRenderable(renderer, { content: "code\n" })
+  const next = new TextRenderable(renderer, { content: "after", marginTop: 1 })
+  column.add(block)
+  column.add(next)
+  renderer.root.add(column)
+  renderOnce()
+  expect(block.height).toBe(2)
+
+  renderer.startSelection(block, block.x, block.y)
+  renderer.updateSelection(next, next.x + next.width, next.y, { finishDragging: true })
+
+  expect(renderer.getSelection()?.getSelectedText()).toBe("code\n\n\nafter")
 })
