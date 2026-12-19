@@ -403,6 +403,22 @@ function textOnRelease(): () => string | undefined {
   return () => text
 }
 
+test("selectionStartsAnywhere: consecutive drags from a blank row finish after a one-column slip", async () => {
+  renderer.selectionStartsAnywhere = true
+  const { blank, value } = await addPaddedRows()
+  const endX = value.x + 4
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const copied = textOnRelease()
+    await mockMouse.pressDown(endX - 1, blank.y)
+    await mockMouse.moveTo(endX, blank.y)
+    await mockMouse.moveTo(endX, value.y)
+    await mockMouse.release(endX, value.y)
+    expect(copied()).toBe("World")
+    await renderOnce()
+  }
+})
+
 test("pointerClick: a press that stays put or slips one column is a click; another row or two columns is a drag", async () => {
   const text = await addSelectableText()
   const ups: boolean[] = []

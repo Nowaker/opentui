@@ -3860,7 +3860,8 @@ export class CliRenderer extends EventEmitter implements RenderContext {
 
     let event: MouseEvent | undefined
     if (maybeRenderable) {
-      if (mouseEvent.type === "drag" && mouseEvent.button === MouseButton.LEFT) {
+      // A selection's release returns before drag capture is cleaned up.
+      if (mouseEvent.type === "drag" && mouseEvent.button === MouseButton.LEFT && !this.pendingSelection) {
         this.setCapturedRenderable(maybeRenderable)
       } else {
         this.setCapturedRenderable(undefined)
