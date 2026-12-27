@@ -242,6 +242,25 @@ describe("runtime plugin", () => {
     expect(stdout).toContain("marker=resolved-with-import-like-string:true")
   })
 
+  it("asks for a specifier once per lookup and ignores quoted text that spans lines", () => {
+    const fixturePath = join(import.meta.dir, "runtime-plugin-lookup-recursion.fixture.ts")
+    const result = Bun.spawnSync([process.execPath, fixturePath], {
+      cwd: join(import.meta.dir, "..", ".."),
+      stdout: "pipe",
+      stderr: "pipe",
+      env: process.env,
+    })
+
+    expect(result.exitCode).toBe(0)
+
+    const { result: exported, missing, acrossLines, dotted } = JSON.parse(result.stdout.toString())
+
+    expect(exported).toBe("runtime:dotted")
+    expect(acrossLines).toBe(0)
+    expect(missing).toBeLessThanOrEqual(2)
+    expect(dotted).toBeLessThanOrEqual(4)
+  })
+
   it("rewrites runtime specifiers in node_modules .mjs modules", () => {
     const fixturePath = join(import.meta.dir, "runtime-plugin-node-modules-mjs.fixture.ts")
     const result = Bun.spawnSync([process.execPath, fixturePath], {

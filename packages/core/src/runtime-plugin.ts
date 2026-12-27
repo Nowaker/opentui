@@ -246,10 +246,10 @@ const runtimeLoaderForPath = (path: string): "js" | "ts" | "jsx" | "tsx" | null 
 }
 
 const resolveImportSpecifierPatterns = [
-  /(from\s+["'])([^"']+)(["'])/g,
-  /(import\s+["'])([^"']+)(["'])/g,
-  /(import\s*\(\s*["'])([^"']+)(["']\s*\))/g,
-  /(require\s*\(\s*["'])([^"']+)(["']\s*\))/g,
+  /(from\s+["'])([^"'\r\n]+)(["'])/g,
+  /(import\s+["'])([^"'\r\n]+)(["'])/g,
+  /(import\s*\(\s*["'])([^"'\r\n]+)(["']\s*\))/g,
+  /(require\s*\(\s*["'])([^"'\r\n]+)(["']\s*\))/g,
 ] as const
 
 const isImportLikeMatchInsideQuotes = (code: string, offset: number): boolean => {
@@ -333,7 +333,16 @@ const collectImportSpecifiers = (code: string): string[] => {
   return [...specifiers]
 }
 
+// Bun's resolve asks this plugin's own `onResolve` about package names such as `pkg/file.js`, which looks them up here
+// again. The inner lookup has to leave the answer to Bun, or it repeats until the stack overflows.
+const specifiersBeingResolved = new Set<string>()
+
 const resolveFromParent = (specifier: string, parent: string): string | null => {
+  if (specifiersBeingResolved.has(specifier)) {
+    return null
+  }
+
+  specifiersBeingResolved.add(specifier)
   try {
     const resolvedSpecifier = import.meta.resolve(specifier, parent)
     if (
@@ -347,6 +356,8 @@ const resolveFromParent = (specifier: string, parent: string): string | null => 
     return resolvedSpecifier
   } catch {
     return null
+  } finally {
+    specifiersBeingResolved.delete(specifier)
   }
 }
 
